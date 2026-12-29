@@ -1,8 +1,13 @@
-# Hljóma fyrir iPhone og iPad
+# Hljóma 1.0 (3)
 
-Útgáfa 1.0 (2) notar ShazamKit í iOS 17 eða nýrra. Engir notendalyklar eru nauðsynlegir og forritið les ekki eldri þjónustulykla. Leyfðu aðgang að hljóðnema þegar þú ýtir á Hlusta. ShazamKit notar hljóðfingrafar og MusicBrainz fær lagatitil og flytjanda til að finna plötu og útgáfuár. Ferillinn geymir síðustu 30 niðurstöður á tækinu.
+Hljóma notar ShazamKit til að þekkja lög og MusicBrainz og þýska og hollenska iTunes-skrá til að fylla í upplýsingar út frá titli og flytjanda.
 
-Veldu Útvarp fyrir lagalista TechnoBase.FM, HardBase.FM, TranceBase.FM, NPO 3FM og NPO Radio 2. Þú getur skoðað síðustu sex færslur, leitað á vefnum og vistað í ferli. Lagalistinn uppfærist á 30 sekúndna fresti meðan hann er opinn. Tímasetningar koma frá stöðvunum og geta verið á eftir útsendingu. Forritið spilar ekki hljóðstraum eða les gögn annarra forrita.
+## Hlustun
+
+* Veldu **Útvarp**, stöð og **Hlusta á …**. Ýttu á spilun hjá stöðinni sjálfri í appinu. Á hollensku getur hnappurinn heitið „Luister live“. Hljóma opnar vefspilara stöðvanna og birtir lagaupplýsingar fyrir ofan þá. Loka stöðvar spilarann. Hlustun getur verið háð svæði, vafrakökum eða skilmálum stöðvar.
+* Fjórar þýskar stöðvar eru TechnoBase.FM, TranceBase.FM, HardBase.FM og HouseTime.FM. Sex hollenskar stöðvar eru NPO 3FM, NPO Radio 1, 2 og 5, NPO Klassiek og FunX. Spilarinn leitar eftir uppfærðum lagalista á 15 sekúndna fresti. Listi getur verið eldri en hljóðið. Beinar útsendingar og DJ-sett skila ekki alltaf lagatitli.
+* **Fleiri stöðvar** leitar að þýskum og hollenskum stöðvum í Radio Browser. Niðurstöður opna HTTPS-heimasíður í forritinu. Spilun og lagaupplýsingar eru háðar viðkomandi stöð. Leitarorð og land fara til Radio Browser.
+* **Spila úr safninu mínu** leitar eftir flytjanda og heiti í tónlistarsafni iOS með leyfi. Velja má eigin skrá úr Skrám í staðinn. Hljóma hleður hvorki upp safninu né eigin skrám. Lögin sjálf fylgja ekki leitarniðurstöðum.
 
 Opnaðu Hljoma.xcodeproj í Xcode 26 eða nýrra. Notaðu tæki og forritsauðkenni með [ShazamKit virkt](https://developer.apple.com/help/account/services/shazamkit/) til að prófa auðkenningu. Prófaðu leyfisbeiðni, þögn, truflun, tónlist og að hætta við. Prófaðu stöðvaskipti og nettengingarrof.
 

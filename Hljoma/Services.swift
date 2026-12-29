@@ -32,6 +32,32 @@ enum Lookup {
     }
 
     static func enrich(_ song: Song) async throws -> Song {
+        guard !song.artist.isEmpty else { return song }
+        async let mb = try? musicBrainz(song)
+        async let de = try? catalog(song, country:"DE")
+        async let nl = try? catalog(song, country:"NL")
+        var result = await mb ?? song
+        for other in await [de,nl].compactMap({ $0 }) {
+            if result.album.isEmpty || result.album.localizedCaseInsensitiveCompare(other.album) == .orderedSame {
+                result.supplement(other)
+            }
+        }
+        return result
+    }
+    static func catalog(_ song:Song, country:String) async throws -> Song? {
+        var parts = URLComponents(string:"https://itunes.apple.com/search")!
+        parts.queryItems = [.init(name:"term",value:song.artist+" "+song.title),
+            .init(name:"country",value:country),.init(name:"entity",value:"song"),.init(name:"limit",value:"12")]
+        guard let url = parts.url else { return nil }
+        let json = try await request(URLRequest(url:url,timeoutInterval:5))
+        for r in json.items("results") {
+            let match = Song(title:r.str("trackName"),artist:r.str("artistName"),album:r.str("collectionName"),
+                             year:String(r.str("releaseDate").prefix(4)),sources:["iTunes " + country])
+            if song.matches(match) && !match.album.isEmpty { return match }
+        }
+        return nil
+    }
+    static func musicBrainz(_ song: Song) async throws -> Song {
         var track = song
         var parts = URLComponents(string:"https://musicbrainz.org/ws/2/recording/")!
         func quote(_ s:String) -> String {
@@ -62,14 +88,22 @@ enum Station: String, CaseIterable, Identifiable {
     case techno = "TechnoBase.FM"
     case hard = "HardBase.FM"
     case trance = "TranceBase.FM"
+    case house = "HouseTime.FM"
     case three = "NPO 3FM"
     case two = "NPO Radio 2"
+    case one = "NPO Radio 1"
+    case five = "NPO Radio 5"
+    case classic = "NPO Klassiek"
+    case fun = "FunX"
     var id: String { rawValue }
-    var dutch: Bool { self == .three || self == .two }
+    var dutch: Bool { !rawValue.hasSuffix(".FM") }
+    var homepage: String {
+        "https://www." + rawValue.lowercased().replacingOccurrences(of:" ",with:"") + (dutch ? ".nl" : "")
+    }
+    var playerPage: URL { URL(string:homepage + (dutch ? "/" : "/webplayer"))! }
     var label: String { (dutch ? "🇳🇱 " : "🇩🇪 ") + rawValue }
     var url: URL {
-        if dutch { return URL(string:self == .three ? "https://www.npo3fm.nl/api/tracks" : "https://www.nporadio2.nl/api/tracks")! }
-        return URL(string:"https://www." + rawValue.lowercased() + "/trackliste")!
+        URL(string:homepage + (dutch ? "/api/tracks" : "/trackliste"))!
     }
     func latest() async throws -> [Spin] {
         var req = URLRequest(url:url,cachePolicy:.reloadIgnoringLocalCacheData,timeoutInterval:12)
@@ -113,7 +147,7 @@ enum Station: String, CaseIterable, Identifiable {
         }
         let past = rows.filter { $0.start <= Date() }.sorted { $0.start > $1.start }
         guard !past.isEmpty else { throw URLError(.cannotParseResponse) }
-        return Array(past.prefix(6))
+        return Array(past.prefix(12))
     }
 }
 struct Spin: Identifiable {
@@ -136,5 +170,40 @@ private extension String {
             s = s.replacingOccurrences(of:a,with:b)
         }
         return s
+    }
+}
+
+
+struct DirectoryEntry: Identifiable {
+    let id: String
+    let name: String
+    let site: URL
+    static func find(country:String, term:String) async throws -> [DirectoryEntry] {
+        var lastError: Error = URLError(.cannotConnectToHost)
+        for host in ["de1","de2","fi1"] {
+            try Task.checkCancellation()
+            var parts = URLComponents(string:"https://"+host+".api.radio-browser.info/json/stations/search")!
+            parts.queryItems = [.init(name:"countrycode",value:country), .init(name:"name",value:term),
+                                .init(name:"hidebroken",value:"true"),.init(name:"limit",value:"120"),
+                                .init(name:"order",value:"clickcount"),.init(name:"reverse",value:"true")]
+            guard let url = parts.url else { continue }
+            var req = URLRequest(url:url,timeoutInterval:7)
+            req.setValue("Hljoma/1.0 (https://github.com/danielbjgh/hljoma-ios)",forHTTPHeaderField:"User-Agent")
+            do {
+                let (data,response) = try await URLSession.shared.data(for:req)
+                guard (response as? HTTPURLResponse)?.statusCode == 200,
+                    let rows = try JSONSerialization.jsonObject(with:data) as? [JSON] else { throw URLError(.badServerResponse) }
+                var seen = Set<String>()
+                return rows.compactMap { row -> DirectoryEntry? in
+                    let name = row.str("name")
+                    guard !name.isEmpty, row.str("countrycode") == country,
+                          let site = URL(string:row.str("homepage")), site.scheme == "https",
+                          let host = site.host, host.contains("."), site.user == nil, site.password == nil,
+                          seen.insert(name.lowercased()).inserted else { return nil }
+                    return DirectoryEntry(id:name,name:name,site:site)
+                }
+            } catch { lastError = error }
+        }
+        throw lastError
     }
 }
