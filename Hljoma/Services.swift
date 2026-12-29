@@ -1,43 +1,4 @@
 import Foundation
-import CryptoKit
-import Security
-
-struct Keys: Codable {
-    var token = ""
-    var host = ""
-    var access = ""
-    var secret = ""
-    var acr: Bool {
-        !access.isEmpty && !secret.isEmpty &&
-        host.range(of: #"^identify-[a-z0-9-]+\.acrcloud\.com$"#, options: .regularExpression) != nil
-    }
-    var audd: String { token.isEmpty && !acr ? "test" : token }
-    var providers: String {
-        [audd.isEmpty ? "" : (audd == "test" ? "AudD (prufa)" : "AudD"), acr ? "ACRCloud" : ""]
-            .filter { !$0.isEmpty }.joined(separator: " og ")
-    }
-    static var query: [String: Any] {
-        [kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: "Hljoma", kSecAttrAccount as String: "providers"]
-    }
-    static func load() -> Keys {
-        var q = query
-        q[kSecReturnData as String] = true
-        var item: CFTypeRef?
-        guard SecItemCopyMatching(q as CFDictionary, &item) == errSecSuccess,
-              let data = item as? Data, let keys = try? JSONDecoder().decode(Keys.self, from: data) else { return Keys() }
-        return keys
-    }
-    func save() -> Bool {
-        guard let data = try? JSONEncoder().encode(self) else { return false }
-        let fields: [String:Any] = [kSecValueData as String: data,
-            kSecAttrAccessible as String: kSecAttrAccessibleWhenUnlockedThisDeviceOnly]
-        let result = SecItemUpdate(Self.query as CFDictionary, fields as CFDictionary)
-        if result == errSecItemNotFound {
-            return SecItemAdd(Self.query.merging(fields) { _,new in new } as CFDictionary, nil) == errSecSuccess
-        }
-        return result == errSecSuccess
-    }
-}
 
 struct Song: Identifiable, Codable {
     var id = UUID()
@@ -70,75 +31,6 @@ enum Lookup {
         return json
     }
 
-    static func recognize(_ audio: Data, keys: Keys, acr: Bool) async throws -> Song? {
-        let boundary = UUID().uuidString
-        var fields = ["api_token":keys.audd]
-        var url = "https://api.audd.io/"
-        if acr {
-            guard keys.acr else { throw URLError(.badURL) }
-            let time = String(Int(Date().timeIntervalSince1970))
-            let message = ["POST","/v1/identify",keys.access,"audio","1",time].joined(separator:"\n")
-            let signature = HMAC<Insecure.SHA1>.authenticationCode(for: Data(message.utf8), using: SymmetricKey(data: Data(keys.secret.utf8)))
-            fields = ["timestamp":time,"signature":Data(signature).base64EncodedString(),"signature_version":"1",
-                      "access_key":keys.access,"data_type":"audio","sample_bytes":String(audio.count)]
-            url = "https://\(keys.host)/v1/identify"
-        }
-        guard let endpoint = URL(string:url) else { throw URLError(.badURL) }
-        var req = URLRequest(url:endpoint, timeoutInterval:15)
-        req.httpMethod = "POST"
-        req.setValue("multipart/form-data; boundary=\(boundary)", forHTTPHeaderField:"Content-Type")
-        var body = Data()
-        func write(_ s: String) { body.append(Data(s.utf8)) }
-        for (k,v) in fields {
-            write("--\(boundary)\r\nContent-Disposition: form-data; name=\"\(k)\"\r\n\r\n\(v)\r\n")
-        }
-        let name = acr ? "sample" : "file"
-        write("--\(boundary)\r\nContent-Disposition: form-data; name=\"\(name)\"; filename=\"clip.wav\"\r\nContent-Type: audio/wav\r\n\r\n")
-        body.append(audio)
-        write("\r\n--\(boundary)--\r\n")
-        req.httpBody = body
-        let json = try await request(req)
-        let record: JSON
-        if acr {
-            let code = (json["status"] as? JSON)?["code"] as? Int
-            if code == 1001 { return nil }
-            guard code == 0, let r = (json["metadata"] as? JSON)?.items("music").first else { throw URLError(.cannotParseResponse) }
-            record = r
-        } else {
-            if (json["error"] as? JSON)?["error_code"] as? Int == 300 { return nil }
-            guard json.str("status") == "success" else { throw URLError(.badServerResponse) }
-            if json["result"] is NSNull { return nil }
-            guard let r = json["result"] as? JSON else { throw URLError(.cannotParseResponse) }
-            record = r
-        }
-        let artist = acr ? record.items("artists").map { $0.str("name") }.joined(separator:", ") : record.str("artist")
-        let album = (record["album"] as? JSON)?.str("name") ?? record.str("album")
-        guard !artist.isEmpty, !record.str("title").isEmpty else { throw URLError(.cannotParseResponse) }
-        return Song(title:record.str("title"), artist:artist, album:album,
-                    year:String(record.str("release_date").prefix(4)), sources:[acr ? "ACRCloud":"AudD"])
-    }
-
-    static func search(_ data: Data, keys: Keys) async -> ([Song],[String]) {
-        await withTaskGroup(of: (String,Song?,Bool).self) { group in
-            for acr in [false,true] where acr ? keys.acr : !keys.audd.isEmpty {
-                group.addTask {
-                    let name = acr ? "ACRCloud" : "AudD"
-                    do { return (name,try await recognize(data,keys:keys,acr:acr),false) }
-                    catch { return (name,nil,true) }
-                }
-            }
-            var tracks = [Song](), failed = [String]()
-            for await (name,song,error) in group {
-                if error { failed.append(name) }
-                if let song {
-                    if let i = tracks.firstIndex(where: { $0.matches(song) }) { tracks[i].supplement(song) }
-                    else { tracks.append(song) }
-                }
-            }
-            return (tracks,failed)
-        }
-    }
-
     static func enrich(_ song: Song) async throws -> Song {
         var track = song
         var parts = URLComponents(string:"https://musicbrainz.org/ws/2/recording/")!
@@ -162,5 +54,87 @@ enum Lookup {
             if song.matches(match) { track.supplement(match); break }
         }
         return track
+    }
+}
+
+
+enum Station: String, CaseIterable, Identifiable {
+    case techno = "TechnoBase.FM"
+    case hard = "HardBase.FM"
+    case trance = "TranceBase.FM"
+    case three = "NPO 3FM"
+    case two = "NPO Radio 2"
+    var id: String { rawValue }
+    var dutch: Bool { self == .three || self == .two }
+    var label: String { (dutch ? "🇳🇱 " : "🇩🇪 ") + rawValue }
+    var url: URL {
+        if dutch { return URL(string:self == .three ? "https://www.npo3fm.nl/api/tracks" : "https://www.nporadio2.nl/api/tracks")! }
+        return URL(string:"https://www." + rawValue.lowercased() + "/trackliste")!
+    }
+    func latest() async throws -> [Spin] {
+        var req = URLRequest(url:url,cachePolicy:.reloadIgnoringLocalCacheData,timeoutInterval:12)
+        req.setValue("Hljoma/1.0 (https://github.com/danielbjgh/hljoma-ios)",forHTTPHeaderField:"User-Agent")
+        let (data,response) = try await URLSession.shared.data(for:req)
+        guard (response as? HTTPURLResponse)?.statusCode == 200 else { throw URLError(.badServerResponse) }
+        return try parse(data)
+    }
+    func parse(_ data:Data) throws -> [Spin] {
+        let fmt = DateFormatter()
+        fmt.locale = Locale(identifier:"en_US_POSIX")
+        fmt.timeZone = TimeZone(identifier:dutch ? "Europe/Amsterdam":"Europe/Berlin")
+        fmt.dateFormat = dutch ? "yyyy-MM-dd'T'HH:mm:ss" : "dd.MM.yy HH:mm"
+        var rows = [Spin]()
+        if dutch {
+            let json = try JSONSerialization.jsonObject(with:data) as? JSON
+            for r in json?.items("data") ?? [] {
+                guard let start = fmt.date(from:String(r.str("startdatetime").prefix(19))) else { continue }
+                let title = r.str("title").replacingOccurrences(of:#"^#\d+:\s*"#,with:"",options:.regularExpression)
+                guard !title.isEmpty else { continue }
+                let end = fmt.date(from:String(r.str("enddatetime").prefix(19)))
+                rows.append(Spin(start:start,end:end,song:Song(title:title,artist:r.str("artist"),album:"",year:"",sources:[rawValue])))
+            }
+        } else {
+            let html = String(decoding:data,as:UTF8.self)
+            guard let playlist = html.components(separatedBy:"id=\"playlist\"").dropFirst().first else { throw URLError(.cannotParseResponse) }
+            for row in playlist.components(separatedBy:"itemprop=\"itemListElement\"").dropFirst().prefix(12) {
+                guard let date = row.group(#"class="date">\s*([0-9.]+)"#),
+                      let time = row.group(#"class="time">\s*(\d\d?:\d\d)"#),
+                      let start = fmt.date(from:date+" "+time),
+                      let raw = row.group(#"<h2[^>]*class="title"[^>]*>([\s\S]*?)</h2>"#) else { continue }
+                let text = raw.replacingOccurrences(of:"<[^>]+>",with:"",options:.regularExpression)
+                    .replacingOccurrences(of:#"\s+"#,with:" ",options:.regularExpression)
+                    .trimmingCharacters(in:.whitespacesAndNewlines).unescaped
+                guard !text.isEmpty else { continue }
+                let split = text.components(separatedBy:" - ")
+                let artist = split.count > 1 ? split[0] : ""
+                let title = artist.isEmpty ? text : split.dropFirst().joined(separator:" - ")
+                rows.append(Spin(start:start,end:nil,song:Song(title:title,artist:artist,album:"",year:"",sources:[rawValue])))
+            }
+        }
+        let past = rows.filter { $0.start <= Date() }.sorted { $0.start > $1.start }
+        guard !past.isEmpty else { throw URLError(.cannotParseResponse) }
+        return Array(past.prefix(6))
+    }
+}
+struct Spin: Identifiable {
+    let start: Date
+    let end: Date?
+    let song: Song
+    var id: UUID { song.id }
+    var recent: Bool { (end ?? start.addingTimeInterval(600)) > Date() }
+}
+private extension String {
+    func group(_ pattern:String) -> String? {
+        guard let regex = try? NSRegularExpression(pattern:pattern),
+              let m = regex.firstMatch(in:self,range:NSRange(startIndex...,in:self)),
+              let r = Range(m.range(at:1),in:self) else { return nil }
+        return String(self[r])
+    }
+    var unescaped: String {
+        var s = self
+        for (a,b) in [("&quot;","\""),("&#039;","'"),("&#39;","'"),("&apos;","'"),("&nbsp;"," "),("&amp;","&")] {
+            s = s.replacingOccurrences(of:a,with:b)
+        }
+        return s
     }
 }

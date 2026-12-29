@@ -1,5 +1,6 @@
 import SwiftUI
 import AVFoundation
+import ShazamKit
 
 @main
 struct HljomaApp: App {
@@ -8,12 +9,9 @@ struct HljomaApp: App {
     }
 }
 
-enum CaptureFailure: Error { case denied, interrupted, quiet }
 
 @MainActor
 final class Listener: ObservableObject {
-    @Published var keys = Keys.load()
-    @Published var progress = 0.0
     @Published var headline = "Hvaða lag er þetta?"
     @Published var note = ""
     @Published var busy = false
@@ -22,40 +20,11 @@ final class Listener: ObservableObject {
         didSet { UserDefaults.standard.set(try? JSONEncoder().encode(history),forKey:"songs") }
     }
     private var job: Task<Void,Never>?
-    func cancel() { job?.cancel() }
-
-    private func capture() async throws -> Data {
-        guard await AVAudioApplication.requestRecordPermission() else { throw CaptureFailure.denied }
-        try Task.checkCancellation()
-        let session = AVAudioSession.sharedInstance()
-        try session.setCategory(.playAndRecord, mode:.measurement, options:[.mixWithOthers,.defaultToSpeaker])
-        try session.setActive(true)
-        defer { try? session.setActive(false,options:.notifyOthersOnDeactivation) }
-        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".wav")
-        defer { try? FileManager.default.removeItem(at:url) }
-        let recorder = try AVAudioRecorder(url:url, settings:[
-            AVFormatIDKey:kAudioFormatLinearPCM, AVSampleRateKey:44100.0, AVNumberOfChannelsKey:1,
-            AVLinearPCMBitDepthKey:16, AVLinearPCMIsFloatKey:false, AVLinearPCMIsBigEndianKey:false
-        ])
-        recorder.isMeteringEnabled = true
-        guard recorder.record(forDuration:10) else { throw CaptureFailure.interrupted }
-        defer { recorder.stop() }
-        headline = "Hlusta…"
-        var peak: Float = -160
-        for _ in 0..<120 {
-            try await Task.sleep(for:.milliseconds(100))
-            recorder.updateMeters()
-            peak = max(peak,recorder.peakPower(forChannel:0))
-            if !recorder.isRecording { break }
-            progress = min(1,recorder.currentTime / 10)
-        }
-        recorder.stop()
-        let data = try Data(contentsOf:url)
-        guard data.count > 800000 else { throw CaptureFailure.interrupted }
-        guard peak > -72 else { throw CaptureFailure.quiet }
-        return data
+    private var session: SHManagedSession?
+    func cancel() {
+        job?.cancel()
+        session?.cancel()
     }
-
     func listen() {
         if busy { cancel(); return }
         busy = true
@@ -63,39 +32,55 @@ final class Listener: ObservableObject {
         headline = "Tengist hljóðnema…"
         note = ""
         job = Task {
-            defer { progress = 0; busy = false; job = nil }
-            do {
-                let data = try await capture()
-                try Task.checkCancellation()
-                progress = 0
-                headline = "Leita að lagi…"
-                var (songs,failed) = await Lookup.search(data,keys:keys)
-                try Task.checkCancellation()
-                let count = (keys.acr ? 1:0) + (keys.audd.isEmpty ? 0:1)
-                guard let first = songs.first else {
-                    headline = failed.count == count ? "Leitin mistókst" : "Ekkert lag fannst"
-                    note = failed.isEmpty ? "Færðu símann nær tónlistinni og reyndu aftur." :
-                        "Svar vantar frá " + failed.joined(separator:" og ") + ". Athugaðu tengingu og lykla."
-                    return
-                }
-                headline = "Sæki upplýsingar…"
-                do { songs[0] = try await Lookup.enrich(first) }
-                catch { failed.append("MusicBrainz") }
-                try Task.checkCancellation()
-                results = songs
-                history = Array((songs + history).prefix(30))
-                headline = songs.count > 1 ? "Möguleg lög" : "Lag fannst"
-                if !failed.isEmpty { note = "Svar vantar frá " + failed.joined(separator:" og ") }
-            } catch is CancellationError { headline = "Hvaða lag er þetta?" }
-            catch CaptureFailure.denied {
+            defer { session?.cancel(); session = nil; busy = false; job = nil }
+            guard await AVAudioApplication.requestRecordPermission() else {
                 headline = "Aðgang vantar"
                 note = "Leyfðu Hljóma að nota hljóðnemann í stillingum iOS."
-            } catch CaptureFailure.quiet {
-                headline = "Ekkert hljóð greindist"
-                note = "Hækkaðu í tónlistinni og reyndu aftur."
+                return
+            }
+            guard !Task.isCancelled else { headline = "Hvaða lag er þetta?"; return }
+            let audio = AVAudioSession.sharedInstance()
+            do {
+                try audio.setCategory(.playAndRecord, mode:.default, options:[.mixWithOthers,.defaultToSpeaker])
+                try audio.setActive(true)
             } catch {
-                headline = "Upptaka mistókst"
+                headline = "Hljóðnemi óaðgengilegur"
                 note = "Athugaðu hljóðnemann og reyndu aftur."
+                return
+            }
+            let live = SHManagedSession()
+            session = live
+            headline = "Hlusta…"
+            let timeout = Task {
+                do { try await Task.sleep(for:.seconds(22)) } catch { return }
+                live.cancel()
+            }
+            let result = await live.result()
+            timeout.cancel()
+            live.cancel()
+            try? audio.setActive(false,options:.notifyOthersOnDeactivation)
+            guard !Task.isCancelled else { headline = "Hvaða lag er þetta?"; return }
+            switch result {
+            case .match(let match):
+                guard let item = match.mediaItems.first, let title = item.title else {
+                    headline = "Ekkert lag fannst"; return
+                }
+                headline = "Sæki upplýsingar…"
+                var track = Song(title:title,artist:item.artist ?? "",album:"",year:"",sources:["ShazamKit"])
+                do { track = try await Lookup.enrich(track) }
+                catch { note = "Ekki náðist í MusicBrainz." }
+                guard !Task.isCancelled else { headline = "Hvaða lag er þetta?"; return }
+                results = [track]
+                history = Array(([track] + history).prefix(30))
+                headline = "Lag fannst"
+            case .noMatch:
+                headline = "Ekkert lag fannst"
+                note = "Reyndu aftur eða skoðaðu lagalista stöðvarinnar í Útvarpi."
+            case .error:
+                headline = "Leitin mistókst"
+                note = "Athugaðu nettenginguna eða skoðaðu Útvarp."
+            @unknown default:
+                headline = "Reyndu aftur"
             }
         }
     }
@@ -120,25 +105,24 @@ struct Home: View {
                     }.rotationEffect(.degrees(24)).padding(.trailing,4)
                     Text("Hljóma").font(.title2.bold())
                     Spacer()
-                    Button("Þjónustur") { settings = true }.disabled(model.busy)
+                    Button { settings = true } label: { Label("Útvarp",systemImage:"radio") }.disabled(model.busy)
                 }.padding(.horizontal,24)
                 GeometryReader { geo in
                     ScrollView {
                         VStack(spacing:18) {
                             Text(model.headline).font(.largeTitle.bold()).multilineTextAlignment(.center).padding(.horizontal)
-                            if model.busy {
-                                if model.progress > 0 {
-                                    Text("\(Int(ceil((1-model.progress)*10))) sek. eftir").monospacedDigit()
-                                } else { ProgressView() }
-                            }
+                            if model.busy { ProgressView() }
                             ForEach(model.results) { song in SongCard(song:song).padding(.horizontal) }
                             if !model.note.isEmpty { Text(model.note).multilineTextAlignment(.center).padding(.horizontal) }
                             listenButton
-                            Text("Hljóma sendir 10 sek. upptöku til " + model.keys.providers)
+                            Text("ShazamKit greinir hljóðið · MusicBrainz bætir við upplýsingum")
                                 .font(.footnote).foregroundStyle(.secondary).multilineTextAlignment(.center).padding(.horizontal)
                         }.frame(maxWidth:.infinity).frame(minHeight:geo.size.height)
                     }
                 }
+                Button { settings = true } label: {
+                    Label("TechnoBase.FM · Lagalisti",systemImage:"waveform")
+                }.disabled(model.busy)
                 Button { history = true } label: {
                     Label("Ferill (\(model.history.count))", systemImage:"clock.arrow.circlepath")
                 }.buttonStyle(.bordered).disabled(model.busy).padding(.bottom,8)
@@ -146,7 +130,7 @@ struct Home: View {
         }
         .tint(coral)
         .onChange(of:phase) { _,new in if new == .background { model.cancel() } }
-        .sheet(isPresented:$settings) { SettingsView(model:model,keys:model.keys) }
+        .sheet(isPresented:$settings) { RadioView(model:model) }
         .sheet(isPresented:$history) {
             NavigationStack {
                 List {
@@ -173,8 +157,6 @@ struct Home: View {
             ForEach([195,230,270],id:\.self) { d in
                 Circle().stroke(coral.opacity(0.16)).frame(width:CGFloat(d),height:CGFloat(d))
             }
-            Circle().trim(from:0,to:CGFloat(model.progress)).stroke(coral,lineWidth:4)
-                .frame(width:195,height:195).rotationEffect(.degrees(-90))
             Button { model.listen() } label: {
                 VStack(spacing:12) {
                     Image(systemName:model.busy ? "stop.fill":"mic").font(.system(size:44))
@@ -208,42 +190,102 @@ struct SongCard: View {
     }
 }
 
-struct SettingsView: View {
+
+struct RadioView: View {
     @ObservedObject var model: Listener
-    @State var keys: Keys
-    @State private var error = ""
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.scenePhase) private var phase
+    @AppStorage("station") private var station = Station.techno
+    @State private var spins = [Spin]()
+    @State private var issue = ""
+    @State private var fetching = false
+    @State private var refresh = UUID()
+    @State private var selection: Song?
     var body: some View {
         NavigationStack {
-            Form {
-                Section("AudD") {
-                    SecureField("API token",text:$keys.token)
-                    Link("Sækja lykil",destination:URL(string:"https://dashboard.audd.io/")!)
-                }
-                Section("ACRCloud") {
-                    TextField("identify-eu-west-1.acrcloud.com",text:$keys.host)
-                    SecureField("Access Key",text:$keys.access)
-                    SecureField("Access Secret",text:$keys.secret)
-                    Link("Opna ACRCloud",destination:URL(string:"https://console.acrcloud.com/")!)
-                }
-                Section("Gögn og aðgangur") {
-                    Text("Án lykla er notaður takmarkaður prufulykill AudD. Eigin lyklar vistast í Keychain.")
-                    Text("Upptakan er fjarlægð úr tímabundinni skrá eftir upptöku og send til virkra þjónusta. MusicBrainz fær titil og flytjanda. Síðustu 30 niðurstöður vistast á tækinu.")
-                }
-                if !error.isEmpty { Text(error).foregroundStyle(.red) }
-            }.textInputAutocapitalization(.never).autocorrectionDisabled()
-            .navigationTitle("Þjónustur")
+            ScrollView {
+                VStack(alignment:.leading,spacing:16) {
+                    Picker("Stöð",selection:$station) {
+                        ForEach(Station.allCases) { st in Text(st.label).tag(st) }
+                    }.pickerStyle(.menu).buttonStyle(.bordered)
+                    if !issue.isEmpty { Text(issue).foregroundStyle(.secondary) }
+                    if spins.isEmpty && fetching { ProgressView("Sæki lagalista…") }
+                    if let first = spins.first {
+                        Text(first.recent ? "Nýjast á lagalista" : "Síðasta skráða lag · eldri gögn")
+                            .font(.headline).foregroundStyle(coral)
+                        Text(first.start,format:.dateTime.day().month().hour().minute())
+                        SongCard(song:first.song)
+                        Button("Skoða lag og útgáfu") { selection = first.song }
+                        if spins.count > 1 { Text("Áður í spilun").font(.headline) }
+                        ForEach(spins.dropFirst()) { spin in
+                            Button { selection = spin.song } label: {
+                                HStack {
+                                    Text(spin.start,style:.time).font(.caption.monospacedDigit())
+                                    VStack(alignment:.leading) {
+                                        Text(spin.song.title).foregroundStyle(.primary).bold()
+                                        Text(spin.song.artist).font(.subheadline).foregroundStyle(.secondary)
+                                    }
+                                    Spacer()
+                                    Image(systemName:"chevron.right")
+                                }
+                            }.buttonStyle(.plain)
+                            Divider()
+                        }
+                    }
+                    Text("Stöðin birtir lagalistann. Tímar miðast við tækið þitt. Upplýsingar geta tafist, sérstaklega í beinum DJ-settum. Notaðu Hlusta til að greina hljóðið sjálft.")
+                        .font(.footnote).foregroundStyle(.secondary)
+                }.padding()
+            }
+            .navigationTitle("Útvarp")
             .toolbar {
                 ToolbarItem(placement:.cancellationAction) { Button("Loka") { dismiss() } }
                 ToolbarItem(placement:.confirmationAction) {
-                    Button("Vista") {
-                        if !keys.acr && !(keys.host + keys.access + keys.secret).isEmpty {
-                            error = "Fylltu út alla þrjá ACRCloud-reiti. Sleppið https:// í vélarheiti."
-                        } else if keys.save() { model.keys = keys; dismiss() }
-                        else { error = "Ekki tókst að vista í Keychain." }
-                    }
+                    Button { refresh = UUID() } label: { Label("Endurhlaða",systemImage:"arrow.clockwise") }
                 }
             }
+            .task(id:station.rawValue + refresh.uuidString + String(phase == .active)) {
+                guard phase == .active else { return }
+                let choice = station
+                spins = []; issue = ""
+                while !Task.isCancelled {
+                    fetching = true
+                    do {
+                        let data = try await choice.latest()
+                        guard !Task.isCancelled else { return }
+                        spins = data; issue = ""
+                    } catch {
+                        guard !Task.isCancelled else { return }
+                        issue = "Ekki tókst að uppfæra lagalista. Reyndu aftur."
+                    }
+                    fetching = false
+                    do { try await Task.sleep(for:.seconds(30)) } catch { return }
+                }
+            }
+            .sheet(item:$selection) { song in
+                RadioDetail(model:model,song:song).presentationDetents([.medium,.large])
+            }
+        }.tint(coral)
+    }
+}
+struct RadioDetail: View {
+    @ObservedObject var model: Listener
+    @State var song: Song
+    @State private var loading = true
+    @Environment(\.dismiss) private var dismiss
+    var body: some View {
+        ScrollView {
+            VStack(spacing:18) {
+                Button("Loka") { dismiss() }
+                SongCard(song:song)
+                if loading { ProgressView() }
+                Button("Vista í ferli") {
+                    model.history = Array(([song] + model.history.filter { $0.id != song.id }).prefix(30))
+                    dismiss()
+                }.buttonStyle(.borderedProminent).disabled(loading)
+            }.padding()
+        }.task {
+            if !song.artist.isEmpty, let result = try? await Lookup.enrich(song) { song = result }
+            loading = false
         }
     }
 }

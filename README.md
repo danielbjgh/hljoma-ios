@@ -1,24 +1,12 @@
-# Hljóma
+# Hljóma fyrir iPhone og iPad
 
-[![iOS](https://github.com/danielbjgh/hljoma-ios/actions/workflows/ios.yml/badge.svg)](https://github.com/danielbjgh/hljoma-ios/actions/workflows/ios.yml)
+Útgáfa 1.0 (2) notar ShazamKit í iOS 17 eða nýrra. Engir notendalyklar eru nauðsynlegir og forritið les ekki eldri þjónustulykla. Leyfðu aðgang að hljóðnema þegar þú ýtir á Hlusta. ShazamKit notar hljóðfingrafar og MusicBrainz fær lagatitil og flytjanda til að finna plötu og útgáfuár. Ferillinn geymir síðustu 30 niðurstöður á tækinu.
 
-Íslenskt tónlistarforrit fyrir iPhone og iPad með iOS 17 eða nýrra. SwiftUI sér um viðmótið, AVFoundation um upptöku, URLSession um leit og Keychain um lykla. Engir ytri Swift-pakkar.
+Veldu Útvarp fyrir lagalista TechnoBase.FM, HardBase.FM, TranceBase.FM, NPO 3FM og NPO Radio 2. Þú getur skoðað síðustu sex færslur, leitað á vefnum og vistað í ferli. Lagalistinn uppfærist á 30 sekúndna fresti meðan hann er opinn. Tímasetningar koma frá stöðvunum og geta verið á eftir útsendingu. Forritið spilar ekki hljóðstraum eða les gögn annarra forrita.
 
-## Keyrsla
+Opnaðu Hljoma.xcodeproj í Xcode 26 eða nýrra. Notaðu tæki og forritsauðkenni með [ShazamKit virkt](https://developer.apple.com/help/account/services/shazamkit/) til að prófa auðkenningu. Prófaðu leyfisbeiðni, þögn, truflun, tónlist og að hætta við. Prófaðu stöðvaskipti og nettengingarrof.
 
-Opnaðu **Hljoma.xcodeproj** í Xcode 26 eða nýrra. Veldu Hljoma og iPhone-hermi og ýttu á Run. Veldu þitt Team í Signing & Capabilities fyrir síma. Til að nota annað auðkenni þarf einnig að breyta því í scripts/testflight.sh og ræsingarprófi í .github/workflows/ios.yml.
 
-**Hlusta** biður um leyfi og tekur upp tíu sekúndur. Hætta má við með sama hnappi. Upptaka stöðvast þegar forritið fer í bakgrunn. Þegar netbeiðni hefst getur þjónustan þegar hafa fengið hljóðið. Til að prófa raunverulega tónlist skaltu nota iPhone og spila þekkta hljóðupptöku í öðru tæki.
-
-### Þjónustur
-
-- Án lykla notar Hljóma [prufulykil AudD](https://docs.audd.io/) með takmörkuðum kvóta. Settu eigin API token frá [AudD](https://dashboard.audd.io/) í **Þjónustur**.
-- Fyrir [ACRCloud](https://console.acrcloud.com/) skaltu stofna Audio & Video Recognition verkefni með ACRCloud Music fyrir upptökur úr umhverfi. Sláðu inn Host án https://, Access Key og Access Secret í forritinu.
-- Ef báðar þjónustur eru stilltar fá báðar sama hljóðbrot samhliða. Ef eingöngu ACRCloud er stillt er AudD óvirkt. Athugaðu kvóta og gjöld hjá veitendum. Forritið sýnir virkar þjónustur áður en hlustað er.
-- [MusicBrainz](https://musicbrainz.org/) fær titil og flytjanda fyrstu niðurstöðu til að fylla í upplýsingar. Einungis samsvarandi titill og flytjandi eru notuð. Útgáfuár getur átt við endurútgáfu. Ef greinendur eru ósammála sjást báðar tillögur. Engin þjónusta nær yfir allt netið. Vefleit og YouTube opna frekari leit að fundnu lagi.
-- Hljóðbrot er lesið úr tímaskrá sem er svo fjarlægð. Síðustu 30 niðurstöður vistast á tækinu. Hreinsa má þær í Ferli. Lyklar vistast í Keychain á tækinu. Tómir reitir og Vista fjarlægja eigin lykla úr stillingum. Athugaðu persónuverndarskilmála veitenda áður en þú sendir hljóð.
-
-## GitHub Actions
 
 [**iOS**](https://github.com/danielbjgh/hljoma-ios/actions/workflows/ios.yml) notar macOS og Xcode. Verkflæðið athugar Bash-skriftuna, smíðar fyrir hermi, ræsir appið í iPhone-hermi, tekur skjámynd og þýðir Release fyrir iOS án undirritunar. Hægt er að velja Run workflow á main. Hljoma-Simulator er fyrir hermi á Mac. Það er ekki hægt að setja þá skrá beint á síma.
 
@@ -44,6 +32,3 @@ Opnaðu **Hljoma.xcodeproj** í Xcode 26 eða nýrra. Veldu Hljoma og iPhone-her
 5. Veldu [TestFlight → Run workflow](https://github.com/danielbjgh/hljoma-ios/actions/workflows/testflight.yml) á main. Keyrslan býr til undirritað safn og sendir það til Apple. Hún birtir ekkert í App Store og býður engum prófurum sjálfkrafa.
 6. Eftir [vinnslu Apple](https://developer.apple.com/help/app-store-connect/manage-builds/upload-builds/) skaltu svara spurningum um dulritun eftir því sem við á, yfirfara persónuvernd, velja smíðina í TestFlight og bæta henni í innri prófunarhóp. Ytri prófanir geta krafist yfirferðar Apple.
 
-## Handvirk próf fyrir dreifingu
-
-Prófaðu að synja hljóðnemaleyfi, leyfa aftur, hætta við upptöku og prófa þögn. Prófaðu síðan þekkt lag, aftengdu netið og athugaðu að hægt sé að reyna aftur. Staðfestu titil, flytjanda, plötu og ár þegar þau liggja fyrir, prófaðu vefleit og hreinsaðu feril.
