@@ -7,6 +7,15 @@ on:
 permissions:
   contents: read
 jobs:
+  release:
+    runs-on: macos-26
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - name: Check unsigned iPhone release
+        run: xcodebuild -project Hljoma.xcodeproj -scheme Hljoma -configuration Release -destination 'generic/platform=iOS' -derivedDataPath build CODE_SIGNING_ALLOWED=NO build
   simulator:
     runs-on: macos-26
     timeout-minutes: 15
@@ -27,15 +36,17 @@ jobs:
         run: |
           set -euo pipefail
           device=$(xcrun simctl list devices available -j | python3 -c 'import json,sys; print(next(d["udid"] for k,v in sorted(json.load(sys.stdin)["devices"].items(),reverse=True) if "iOS" in k for d in v if d["name"].startswith("iPhone")))')
-          xcrun simctl bootstatus "$device" -b
+          xcrun simctl boot "$device"
+          for i in {1..30}; do
+            if xcrun simctl listapps "$device" >/dev/null 2>&1; then break; fi
+            sleep 3
+          done
           xcrun simctl install "$device" build/Build/Products/Debug-iphonesimulator/Hljoma.app
           xcrun simctl launch "$device" com.danielbjgh.hljoma
-          sleep 6
+          sleep 15
           xcrun simctl io "$device" screenshot Hljoma.png
           xcrun simctl terminate "$device" com.danielbjgh.hljoma
       - uses: actions/upload-artifact@v4
         with:
           name: iPhone
           path: Hljoma.png
-      - name: Check unsigned iPhone release
-        run: xcodebuild -project Hljoma.xcodeproj -scheme Hljoma -configuration Release -destination 'generic/platform=iOS' -derivedDataPath build CODE_SIGNING_ALLOWED=NO build
