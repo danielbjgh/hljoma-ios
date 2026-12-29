@@ -16,6 +16,17 @@ jobs:
           persist-credentials: false
       - name: Check unsigned iPhone release
         run: xcodebuild -project Hljoma.xcodeproj -scheme Hljoma -configuration Release -destination 'generic/platform=iOS' -derivedDataPath build CODE_SIGNING_ALLOWED=NO build
+      - name: Package unsigned app for local signing
+        run: |
+          mkdir -p Payload
+          ditto build/Build/Products/Release-iphoneos/Hljoma.app Payload/Hljoma.app
+          ditto -c -k --keepParent Payload Hljoma-unsigned.ipa
+          shasum -a 256 Hljoma-unsigned.ipa
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Hljoma-unsigned
+          path: Hljoma-unsigned.ipa
+          retention-days: 1
   simulator:
     runs-on: macos-26
     timeout-minutes: 15
